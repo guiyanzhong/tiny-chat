@@ -107,13 +107,20 @@ function postJSON(path, body, token){
 function createRoom(){
   postJSON('/api/rooms', {title:$('c-title').value, ttl:$('c-ttl').value, retention:$('c-ret').value,
                           name:$('c-name').value||'me', kind:'human'})
-  .then(function(j){ localStorage.setItem('tc-tok-'+j.room.id, j.token); location.hash='room='+j.room.id; })
+  .then(function(j){ goRoom(j.room.id, j.token); })
   .catch(function(e){ $('home-err').textContent = e.message; });
 }
 function joinRoom(){
   postJSON('/api/join', {code:$('j-code').value.trim(), name:$('j-name').value||'me', kind:'human'})
-  .then(function(j){ localStorage.setItem('tc-tok-'+j.room.id, j.token); location.hash='room='+j.room.id; })
+  .then(function(j){ goRoom(j.room.id, j.token); })
   .catch(function(e){ $('home-err').textContent = e.message; });
+}
+
+function goRoom(id, token){
+  localStorage.setItem('tc-tok-'+id, token);
+  var h = '#room=' + id;
+  if(location.hash === h){ route(); }   // same hash -> no hashchange event; enter explicitly
+  else { location.hash = h; }            // hashchange -> route()
 }
 
 function showHome(msg){
