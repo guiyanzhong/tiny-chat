@@ -136,6 +136,13 @@ func (s *Server) load() error {
 				}
 			}
 		}
+		// NextSeq is derived from the append-only log (never trusted from meta.json),
+		// so a failed meta write can't roll seq back and make a client's cursor miss messages.
+		for _, m := range s.msgs[r.ID] {
+			if m.Seq > r.NextSeq {
+				r.NextSeq = m.Seq
+			}
+		}
 	}
 	return nil
 }
@@ -145,14 +152,15 @@ func (s *Server) saveMeta(r *Room) {
 	_ = os.WriteFile(filepath.Join(s.dir, r.ID+".meta.json"), b, 0o600)
 }
 
-func (s *Server) appendMsg(r *Room, m Message) {
+func (s *Server) appendMsg(r *Room, m Message) error {
 	f, err := os.OpenFile(filepath.Join(s.dir, r.ID+".jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return
+		return err
 	}
 	defer f.Close()
 	b, _ := json.Marshal(m)
-	_, _ = f.Write(append(b, '\n'))
+	_, err = f.Write(append(b, '\n'))
+	return err
 }
 
 func (s *Server) deleteRoom(id string) {
@@ -402,6 +410,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "empty text")
 		return
 	}
+	if len(req.Text) > 64*1024 {
+		writeErr(w, 400, "text too long (64KB max)")
+		return
+	}
 	kind := req.Kind
 	if kind == "" {
 		kind = "say"
@@ -412,11 +424,13 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad kind")
 		return
 	}
-	rm.NextSeq++
-	m := Message{Seq: rm.NextSeq, TS: time.Now().Unix(), From: p.ID, Kind: kind, Text: req.Text, ReplyTo: req.ReplyTo}
+	m := Message{Seq: rm.NextSeq + 1, TS: time.Now().Unix(), From: p.ID, Kind: kind, Text: req.Text, ReplyTo: req.ReplyTo}
+	if err := s.appendMsg(rm, m); err != nil {
+		writeErr(w, 500, "write failed")
+		return
+	}
+	rm.NextSeq = m.Seq
 	s.msgs[rm.ID] = append(s.msgs[rm.ID], m)
-	s.appendMsg(rm, m)
-	s.saveMeta(rm)
 	writeJSON(w, 201, map[string]any{"seq": m.Seq, "ts": m.TS})
 }
 
