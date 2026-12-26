@@ -69,11 +69,15 @@ type Message struct {
 	ReplyTo int    `json:"reply_to,omitempty"`
 }
 
+// maxRoomBytes caps the total message text kept per room (resource invariant).
+const maxRoomBytes = 8 << 20 // 8 MiB
+
 type Server struct {
 	mu    sync.Mutex
 	dir   string
 	rooms map[string]*Room
 	msgs  map[string][]Message
+	bytes map[string]int
 }
 
 func randHex(n int) string {
@@ -142,6 +146,7 @@ func (s *Server) load() error {
 			if m.Seq > r.NextSeq {
 				r.NextSeq = m.Seq
 			}
+			s.bytes[r.ID] += len(m.Text)
 		}
 	}
 	return nil
@@ -166,6 +171,7 @@ func (s *Server) appendMsg(r *Room, m Message) error {
 func (s *Server) deleteRoom(id string) {
 	delete(s.rooms, id)
 	delete(s.msgs, id)
+	delete(s.bytes, id)
 	_ = os.Remove(filepath.Join(s.dir, id+".meta.json"))
 	_ = os.Remove(filepath.Join(s.dir, id+".jsonl"))
 }
@@ -414,6 +420,10 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "text too long (64KB max)")
 		return
 	}
+	if s.bytes[rm.ID]+len(req.Text) > maxRoomBytes {
+		writeErr(w, 413, "room quota exceeded (8MB total)")
+		return
+	}
 	kind := req.Kind
 	if kind == "" {
 		kind = "say"
@@ -431,6 +441,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	rm.NextSeq = m.Seq
 	s.msgs[rm.ID] = append(s.msgs[rm.ID], m)
+	s.bytes[rm.ID] += len(m.Text)
 	writeJSON(w, 201, map[string]any{"seq": m.Seq, "ts": m.TS})
 }
 
@@ -589,7 +600,7 @@ func main() {
 		h, _ := os.UserHomeDir()
 		*dir = filepath.Join(h, "tiny-chat-data")
 	}
-	s := &Server{dir: *dir, rooms: map[string]*Room{}, msgs: map[string][]Message{}}
+	s := &Server{dir: *dir, rooms: map[string]*Room{}, msgs: map[string][]Message{}, bytes: map[string]int{}}
 	if err := s.load(); err != nil {
 		log.Fatalf("load: %v", err)
 	}
