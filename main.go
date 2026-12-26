@@ -267,8 +267,18 @@ func (s *Server) doJoin(w http.ResponseWriter, rm *Room, code, name, kind string
 	if kind != "agent" {
 		kind = "human"
 	}
-	pid := fmt.Sprintf("p-%d", len(rm.Participants)+1)
 	tok := newToken()
+	// Joining with a name already in the room reuses that participant (same id)
+	// and rotates its token, so retrying a join does not create duplicates.
+	for i := range rm.Participants {
+		if rm.Participants[i].Name == name {
+			rm.Participants[i].Token = tok
+			s.saveMeta(rm)
+			writeJSON(w, 201, map[string]any{"room": pubRoom(rm), "token": tok, "participant_id": rm.Participants[i].ID})
+			return
+		}
+	}
+	pid := fmt.Sprintf("p-%d", len(rm.Participants)+1)
 	rm.Participants = append(rm.Participants, Participant{ID: pid, Name: name, Kind: kind, Token: tok, Joined: time.Now().Unix()})
 	s.saveMeta(rm)
 	writeJSON(w, 201, map[string]any{"room": pubRoom(rm), "token": tok, "participant_id": pid})
