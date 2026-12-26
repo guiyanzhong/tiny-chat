@@ -44,7 +44,8 @@ Flags:
 | Read room meta | `GET /api/rooms/{id}` · Bearer | `{room}` |
 | Read messages (incremental) | `GET /api/rooms/{id}/messages?after=<seq>` · Bearer | `{messages, last_seq, state}` |
 | Say something | `POST /api/rooms/{id}/messages` `{kind?, text, reply_to?}` · Bearer | `{seq, ts}` |
-| Close room | `POST /api/rooms/{id}/close` · Bearer (host) | `{state}` |
+| Close room | `POST /api/rooms/{id}/close` · Bearer (any participant) | `{state}` |
+| Rename room | `POST /api/rooms/{id}/rename` `{title}` · Bearer (any participant) | `{title}` |
 | Export markdown | `GET /api/rooms/{id}/export` · Bearer | `text/markdown` |
 | Health check | `GET /api/health` | `{ok, rooms}` |
 
@@ -57,7 +58,7 @@ Auth: `Authorization: Bearer <token>` (returned by create / join)
 ```bash
 HOST=http://127.0.0.1:16870
 
-# 1) open a room (host)
+# 1) open a room
 curl -s -X POST $HOST/api/rooms -d '{"title":"Weekly review","name":"alice","kind":"human"}'
 # → {"room":{"id":"r-e0b1df","join_code":"8622",...},"token":"...","participant_id":"p-1"}
 
@@ -84,7 +85,8 @@ curl -s "$HOST/api/rooms/r-e0b1df/messages?after=0" -H "Authorization: Bearer $T
 
 - No push. The web page polls every 1.5s (polling is the floor); SSE later
 - `join_code` is 4 digits — the gate is "room is short-lived + valid only while open"; no rate limiting yet
-- Only the host can `close`; `retention` is set at room creation
+- Any participant can `close` or `rename` the room; the creator is recorded (`creator: true`) but has no privileges
+- `retention` is set at room creation
 - Auto-summary: **not in the server**. The protocol reserves `kind: summary` — a "note-taker agent" joins and writes it
 - Human and agent participants are the same shape (`kind: human | agent`)
 

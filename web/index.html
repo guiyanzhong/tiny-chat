@@ -63,7 +63,7 @@ button.ghost{background:#eef3fb;color:#3b7dd8}
 
 <section id="room" class="hidden">
   <div class="card">
-    <h2 id="r-title"></h2>
+    <h2><span id="r-title"></span> <button class="ghost" style="font-size:.72em;padding:2px 8px;vertical-align:middle" onclick="renameRoom()">Rename</button></h2>
     <div class="parts">
       <span>room <code id="r-id"></code></span>
       <span>join code <b class="code" id="r-code"></b></span>
@@ -161,6 +161,7 @@ function poll(){
       S.lastSeq = j.last_seq || S.lastSeq;
       render();
     }
+    if(j.title && S.room && j.title !== S.room.title){ S.room.title = j.title; $('r-title').textContent = j.title; }
     if(j.state === 'closed' && S.room) $('r-state').textContent = 'closed';
   })
   .catch(function(){});
@@ -195,6 +196,14 @@ function send(){
   var t = $('m-text').value.trim(); if(!t) return;
   postJSON('/api/rooms/'+S.id+'/messages', {kind:$('m-kind').value, text:t}, S.token)
   .then(function(){ $('m-text').value=''; poll(); })
+  .catch(function(e){ alert(e.message); });
+}
+
+function renameRoom(){
+  var t = prompt('Room title', S.room ? S.room.title : '');
+  if(!t || !t.trim()) return;
+  postJSON('/api/rooms/'+S.id+'/rename', {title: t.trim()}, S.token)
+  .then(function(j){ if(S.room){ S.room.title = j.title; $('r-title').textContent = j.title; } })
   .catch(function(e){ alert(e.message); });
 }
 

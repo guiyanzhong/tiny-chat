@@ -8,7 +8,8 @@
 //	GET  /api/rooms/{id}             room meta (Bearer)
 //	GET  /api/rooms/{id}/messages    incremental read, ?after=<seq> (Bearer)
 //	POST /api/rooms/{id}/messages    say something (Bearer)
-//	POST /api/rooms/{id}/close       close the room (host, Bearer)
+//	POST /api/rooms/{id}/close       close the room (Bearer)
+//	POST /api/rooms/{id}/rename      rename the room (Bearer)
 //	GET  /api/rooms/{id}/export      markdown transcript (Bearer)
 //	GET  /                           human web page
 //
@@ -38,12 +39,12 @@ import (
 var indexHTML []byte
 
 type Participant struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"` // human | agent
-	Token  string `json:"token,omitempty"`
-	Joined int64  `json:"joined"`
-	Host   bool   `json:"host,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // human | agent
+	Token   string `json:"token,omitempty"`
+	Joined  int64  `json:"joined"`
+	Creator bool   `json:"creator,omitempty"`
 }
 
 type Room struct {
@@ -174,17 +175,17 @@ func writeErr(w http.ResponseWriter, code int, msg string) {
 }
 
 type pubPart struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Host   bool   `json:"host,omitempty"`
-	Joined int64  `json:"joined"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Creator bool   `json:"creator,omitempty"`
+	Joined  int64  `json:"joined"`
 }
 
 func pubRoom(r *Room) map[string]any {
 	ps := make([]pubPart, 0, len(r.Participants))
 	for _, p := range r.Participants {
-		ps = append(ps, pubPart{ID: p.ID, Name: p.Name, Kind: p.Kind, Host: p.Host, Joined: p.Joined})
+		ps = append(ps, pubPart{ID: p.ID, Name: p.Name, Kind: p.Kind, Creator: p.Creator, Joined: p.Joined})
 	}
 	return map[string]any{
 		"id": r.ID, "title": r.Title, "state": r.State,
@@ -209,7 +210,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		req.Title = "Untitled meeting"
 	}
 	if req.Name == "" {
-		req.Name = "host"
+		req.Name = "creator"
 	}
 	if req.Kind == "" {
 		req.Kind = "human"
@@ -246,7 +247,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		Retention: req.Retention, JoinCode: code,
 	}
 	tok := newToken()
-	rm.Participants = []Participant{{ID: "p-1", Name: req.Name, Kind: req.Kind, Token: tok, Joined: now, Host: true}}
+	rm.Participants = []Participant{{ID: "p-1", Name: req.Name, Kind: req.Kind, Token: tok, Joined: now, Creator: true}}
 	s.rooms[id] = rm
 	s.saveMeta(rm)
 	writeJSON(w, 201, map[string]any{"room": pubRoom(rm), "token": tok, "participant_id": "p-1"})
@@ -371,7 +372,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	if n := len(s.msgs[rm.ID]); n > 0 {
 		last = s.msgs[rm.ID][n-1].Seq
 	}
-	writeJSON(w, 200, map[string]any{"messages": out, "last_seq": last, "state": rm.State})
+	writeJSON(w, 200, map[string]any{"messages": out, "last_seq": last, "state": rm.State, "title": rm.Title})
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
@@ -427,13 +428,8 @@ func (s *Server) handleClose(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "no such room")
 		return
 	}
-	p := s.auth(r, rm)
-	if p == nil {
+	if s.auth(r, rm) == nil {
 		writeErr(w, 401, "unauthorized")
-		return
-	}
-	if !p.Host {
-		writeErr(w, 403, "host only")
 		return
 	}
 	if rm.State == "open" {
@@ -442,6 +438,36 @@ func (s *Server) handleClose(w http.ResponseWriter, r *http.Request) {
 		s.saveMeta(rm)
 	}
 	writeJSON(w, 200, map[string]any{"state": rm.State})
+}
+
+// handleRename lets any participant change the room title (like renaming a group chat).
+func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Title string `json:"title"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		writeErr(w, 400, "empty title")
+		return
+	}
+	if rs := []rune(title); len(rs) > 120 {
+		title = string(rs[:120])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rm := s.rooms[r.PathValue("id")]
+	if rm == nil {
+		writeErr(w, 404, "no such room")
+		return
+	}
+	if s.auth(r, rm) == nil {
+		writeErr(w, 401, "unauthorized")
+		return
+	}
+	rm.Title = title
+	s.saveMeta(rm)
+	writeJSON(w, 200, map[string]any{"title": rm.Title})
 }
 
 func (s *Server) nameOf(rm *Room, pid string) string {
@@ -529,6 +555,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/rooms/{id}/messages", s.handleMessages)
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.handlePostMessage)
 	mux.HandleFunc("POST /api/rooms/{id}/close", s.handleClose)
+	mux.HandleFunc("POST /api/rooms/{id}/rename", s.handleRename)
 	mux.HandleFunc("GET /api/rooms/{id}/export", s.handleExport)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
