@@ -61,16 +61,20 @@ type Room struct {
 }
 
 type Message struct {
-	Seq     int    `json:"seq"`
-	TS      int64  `json:"ts"`
-	From    string `json:"from"`
-	Kind    string `json:"kind"` // say|propose|decide|summary|note
-	Text    string `json:"text"`
-	ReplyTo int    `json:"reply_to,omitempty"`
+	Seq         int    `json:"seq"`
+	TS          int64  `json:"ts"`
+	From        string `json:"from"`
+	Kind        string `json:"kind"` // say|propose|decide|summary|note
+	Text        string `json:"text"`
+	ReplyTo     int    `json:"reply_to,omitempty"`
+	ClientMsgID string `json:"client_msg_id,omitempty"`
 }
 
 // maxRoomBytes caps the total message text kept per room (resource invariant).
 const maxRoomBytes = 8 << 20 // 8 MiB
+
+// unauthorizedMsg: a 401 usually means the token was rotated by a same-name join.
+const unauthorizedMsg = "unauthorized (unknown token — a same-name join rotates it)"
 
 type Server struct {
 	mu    sync.Mutex
@@ -154,7 +158,11 @@ func (s *Server) load() error {
 
 func (s *Server) saveMeta(r *Room) {
 	b, _ := json.MarshalIndent(r, "", "  ")
-	_ = os.WriteFile(filepath.Join(s.dir, r.ID+".meta.json"), b, 0o600)
+	p := filepath.Join(s.dir, r.ID+".meta.json")
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, p) // atomic: a crash can never leave a half-written meta
+	}
 }
 
 func (s *Server) appendMsg(r *Room, m Message) error {
@@ -325,11 +333,20 @@ func (s *Server) handleJoinByCode(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	closed := false
 	for _, rm := range s.rooms {
-		if rm.State == "open" && rm.JoinCode == req.Code {
+		if rm.JoinCode != req.Code {
+			continue
+		}
+		if rm.State == "open" {
 			s.doJoin(w, rm, req.Code, req.Name, req.Kind)
 			return
 		}
+		closed = true
+	}
+	if closed {
+		writeErr(w, 409, "room closed")
+		return
 	}
 	writeErr(w, 404, "code not found")
 }
@@ -357,7 +374,7 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.auth(r, rm) == nil {
-		writeErr(w, 401, "unauthorized")
+		writeErr(w, 401, unauthorizedMsg)
 		return
 	}
 	writeJSON(w, 200, map[string]any{"room": pubRoom(rm)})
@@ -372,7 +389,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.auth(r, rm) == nil {
-		writeErr(w, 401, "unauthorized")
+		writeErr(w, 401, unauthorizedMsg)
 		return
 	}
 	after, _ := strconv.Atoi(r.URL.Query().Get("after"))
@@ -391,9 +408,10 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Kind    string `json:"kind"`
-		Text    string `json:"text"`
-		ReplyTo int    `json:"reply_to"`
+		Kind        string `json:"kind"`
+		Text        string `json:"text"`
+		ReplyTo     int    `json:"reply_to"`
+		ClientMsgID string `json:"client_msg_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	s.mu.Lock()
@@ -405,12 +423,21 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	p := s.auth(r, rm)
 	if p == nil {
-		writeErr(w, 401, "unauthorized")
+		writeErr(w, 401, unauthorizedMsg)
 		return
 	}
 	if rm.State != "open" {
 		writeErr(w, 409, "room closed")
 		return
+	}
+	// idempotency: (participant, client_msg_id) -> the original seq
+	if req.ClientMsgID != "" {
+		for _, mm := range s.msgs[rm.ID] {
+			if mm.From == p.ID && mm.ClientMsgID == req.ClientMsgID {
+				writeJSON(w, 200, map[string]any{"seq": mm.Seq, "ts": mm.TS, "deduped": true})
+				return
+			}
+		}
 	}
 	if strings.TrimSpace(req.Text) == "" {
 		writeErr(w, 400, "empty text")
@@ -434,7 +461,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad kind")
 		return
 	}
-	m := Message{Seq: rm.NextSeq + 1, TS: time.Now().Unix(), From: p.ID, Kind: kind, Text: req.Text, ReplyTo: req.ReplyTo}
+	m := Message{Seq: rm.NextSeq + 1, TS: time.Now().Unix(), From: p.ID, Kind: kind, Text: req.Text, ReplyTo: req.ReplyTo, ClientMsgID: req.ClientMsgID}
 	if err := s.appendMsg(rm, m); err != nil {
 		writeErr(w, 500, "write failed")
 		return
@@ -454,7 +481,7 @@ func (s *Server) handleClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.auth(r, rm) == nil {
-		writeErr(w, 401, "unauthorized")
+		writeErr(w, 401, unauthorizedMsg)
 		return
 	}
 	if rm.State == "open" {
@@ -487,7 +514,7 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.auth(r, rm) == nil {
-		writeErr(w, 401, "unauthorized")
+		writeErr(w, 401, unauthorizedMsg)
 		return
 	}
 	rm.Title = title
@@ -513,7 +540,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.auth(r, rm) == nil {
-		writeErr(w, 401, "unauthorized")
+		writeErr(w, 401, unauthorizedMsg)
 		return
 	}
 	var b strings.Builder
