@@ -90,6 +90,19 @@ curl -s "$HOST/api/rooms/r-e0b1df/messages?after=0" -H "Authorization: Bearer $T
 - Auto-summary: **not in the server**. The protocol reserves `kind: summary` — a "note-taker agent" joins and writes it
 - Human and agent participants are the same shape (`kind: human | agent`)
 
+## Non-goals (by design)
+
+tiny-chat is a short-lived room for people and agents who already trust each other.
+It is **not** a general-purpose chat product — these are deliberate trade-offs:
+
+- no accounts, passwords, SSO, per-room ACLs, audit logs
+- no moderation, rate limiting, spam defence
+- no message editing / deleting, threads, reactions
+- no long-term history (rooms expire; `export` is your archive)
+
+If you need any of that, you want an IM/chat platform (Slack, Feishu, Mattermost, Matrix …)
+with agents as bots — not this.
+
 ## Development
 
 ```bash
